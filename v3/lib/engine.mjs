@@ -2,7 +2,8 @@
 import { APP_START, SECTOR, assert, equal, filled, sha256 } from './bytes.mjs';
 import { captureBackup, saveAndVerify } from './archive.mjs';
 import { readFirmware } from './firmware.mjs';
-import { inspectProgramming, planProgrammingMigration, PROGRAMMING_RANGES } from './programming.mjs';
+import { inspectProgramming, planProgrammingMigration, planProgrammingReset } from './programming.mjs';
+import { PROGRAMMING_RANGES, PROGRAMMING_RESET_RANGES } from './programming-registry.mjs';
 import { identifyProgrammingSource } from './programming-source.mjs';
 import { createMigrationArchive, verifyMigrationArchive, readRestoreArchive, isProgrammingSector } from './migration-archive.mjs';
 import { readFactoryFirmware } from './factory.mjs';
@@ -20,7 +21,10 @@ export class Installer {
       firmware: this.#firmware?.manifest.release, identity: this.#identity ? structuredClone(this.#identity) : null,
       modelRecognized: this.#radio?.simulated === true || !!this.#identity && recognizesDm32(this.#identity.chips, this.#identity.bootPrefixSha256),
       canSkipVerification: this.#verifying && !this.#skipVerification,
-      programming: this.#programming ? { sourceSchema: this.#programming.plan.sourceSchema, targetSchema: this.#programming.plan.targetSchema, changed: this.#programming.plan.changes.length > 0, summary: structuredClone(this.#programming.plan.summary) } : null,
+      programming: this.#programming?.blocked ? { blocked: true, reason: this.#programming.reason } : this.#programming ? {
+        reset: this.#programming.plan.reset === true, sourceSchema: this.#programming.plan.sourceSchema,
+        targetSchema: this.#programming.plan.targetSchema, changed: this.#programming.plan.changes.length > 0,
+        summary: structuredClone(this.#programming.plan.summary) } : null,
       firmwareSha256: this.#firmware?.manifest.applicationSha256, backup: this.#backup?.filename || null });
   }
   async #exclusive(work) {
@@ -74,29 +78,37 @@ export class Installer {
       });
     } catch (error) { this.invalidate(error); throw error; }
   }
-  async selectFirmware(bytes) {
+  async selectFirmware(bytes, { programming = 'preserve' } = {}) {
     return this.#exclusive(async check => {
+      assert(['preserve', 'review', 'reset'].includes(programming), 'Choose a supported programming operation.');
       this.#firmware = undefined; this.#programming = undefined; this.#backup = undefined; this.#operation = undefined; this.#operationResult = undefined;
       const firmware = await readFirmware(bytes); check();
+      assert(programming !== 'reset' || firmware.manifest.programming, 'This firmware has no reviewed fresh-install layout.');
       assert(APP_START + firmware.application.length <= Math.min(this.#radio.chips.program.size, DM32_CODEC.start), 'This application overlaps the reserved codec area. Choose an application-only firmware ZIP.');
       if (firmware.manifest.programming) {
-        const data = await this.#readProgramming(check);
+        const reset = programming === 'reset';
+        const data = await this.#readProgramming(check, reset);
         const application = await this.#radio.read('program', APP_START, DM32_CODEC.start - APP_START,
           progress => this.progress({ ...progress, phase: 'preflight', message: 'Identifying the installed programming format' })); check();
         assert(application.length === DM32_CODEC.start - APP_START, 'Incomplete source application read.');
         const sourceIdentity = await identifyProgrammingSource({ application,
           targetManifest: { ...firmware.manifest, applicationBytes: firmware.application.length } }); check();
-        const inspected = inspectProgramming({ data, sourceIdentity });
-        assert(inspected.schema, 'Stored programming format is not recognized. No flash was written.');
-        const plan = planProgrammingMigration({ data, sourceIdentity, sourceSchema: inspected.schema, targetSchema: firmware.manifest.programming.schema });
-        this.#programming = { data, plan, sourceIdentity, applicationSha256: await sha256(application), sourceSha256: await sha256(data) }; check();
+        try {
+          const plan = reset ? planProgrammingReset({ data, targetSchema: firmware.manifest.programming.schema }) :
+            planProgrammingMigration({ data, sourceIdentity, sourceSchema: inspectProgramming({ data, sourceIdentity }).schema,
+              targetSchema: firmware.manifest.programming.schema });
+          this.#programming = { data, plan, sourceIdentity, applicationSha256: await sha256(application), sourceSha256: await sha256(data) }; check();
+        } catch (error) {
+          if (programming !== 'review' || !error.code?.startsWith('programming_')) throw error;
+          this.#programming = { blocked: true, reason: error.message };
+        }
       }
       this.#firmware = firmware; return firmware.manifest;
     });
   }
-  async #readProgramming(check) {
+  async #readProgramming(check, reset = false) {
     const data = filled(this.#radio.chips.data.size);
-    for (const { start, end } of PROGRAMMING_RANGES) {
+    for (const { start, end } of reset ? PROGRAMMING_RESET_RANGES : PROGRAMMING_RANGES) {
       assert(end <= data.length, 'Data flash is too small for this programming layout.');
       const bytes = await this.#radio.read('data', start, end - start,
         progress => this.progress({ ...progress, phase: 'preflight', message: 'Checking stored radio programming' })); check();
@@ -214,8 +226,8 @@ export class Installer {
       await writer.call(this.#radio, plan, async progress => {
         check(); receipt.done = progress.done; await this.#journal.write(receipt);
         this.progress({ ...progress, phase: operation === 'factory' ? 'install' : operation === 'recovery' ? 'restore' : operation,
-          message: scoped ? operation === 'recovery' ? 'Restoring original firmware and programming' : 'Updating firmware and converting programming' : operation === 'factory' ? 'Writing Baofeng firmware' : 'Writing firmware and checking sector checksums' });
-      });
+          message: scoped ? operation === 'recovery' ? 'Restoring original firmware and programming' : metadata.resetProgramming ? 'Installing firmware with new programming' : 'Updating firmware and converting programming' : operation === 'factory' ? 'Writing Baofeng firmware' : 'Writing firmware and checking sector checksums' });
+      }, { resetProgramming: metadata.resetProgramming === true });
       check();
       receipt.sectorReadbackVerified = scoped;
       receipt.state = `${method}-verified`; this.#operationResult = receipt.state;
@@ -246,20 +258,21 @@ export class Installer {
       check(); this.#operation = this.#operationResult = undefined;
       assert(typeof firstInstall === 'boolean', 'Choose First install or Update before flashing.');
       assert(this.#firmware, 'Choose a validated firmware package first.');
+      assert(!this.#programming?.blocked, 'Existing programming cannot be preserved. Choose Start new programming to review a fresh installation. No flash was written.');
       assert(this.#radio.chips.program.size >= DM32_CODEC.end, 'Program flash is too small for this application layout.');
       if (this.#programming) {
-        assert(await sha256(await this.#readProgramming(check)) === this.#programming.sourceSha256, 'Programming changed after review. Reconnect and select the firmware again. No flash was written.'); check();
+        assert(await sha256(await this.#readProgramming(check, this.#programming.plan.reset)) === this.#programming.sourceSha256, 'Programming changed after review. Reconnect and select the firmware again. No flash was written.'); check();
         const application = await this.#radio.read('program', APP_START, DM32_CODEC.start - APP_START,
           progress => this.progress({ ...progress, phase: 'preflight', message: 'Rechecking the installed firmware identity' })); check();
         assert(application.length === DM32_CODEC.start - APP_START && await sha256(application) === this.#programming.applicationSha256, 'Source firmware changed after review. No flash was written.');
-        if (this.#programming.plan.changes.length)
-          assert(recoveryHandle?.getFile && (await recoveryHandle.getFile()).size === 0, 'Save a new migration recovery ZIP before installing. No flash was written.');
+        if (this.#programming.plan.reset || this.#programming.plan.changes.length)
+          assert(recoveryHandle?.getFile && (await recoveryHandle.getFile()).size === 0, 'Save a new recovery ZIP before installing. No flash was written.');
       }
       const plan = [], writtenRanges = [{ memory: 'program', start: APP_START, end: DM32_CODEC.start }];
       let codecInfo, codecWritten = false;
       if (usesDm32Codec(this.#firmware.manifest)) {
         let program, codec;
-        if (firstInstall) {
+        if (firstInstall || this.#programming?.plan.reset) {
           program = await this.#radio.read('program', 0, DM32_CODEC.end,
             progress => this.progress({ ...progress, phase: 'preflight', message: 'Reading program memory to locate the existing voice codec' })); check();
           assert(program.length === DM32_CODEC.end, 'Incomplete program-memory read.');
@@ -292,6 +305,32 @@ export class Installer {
       application.set(this.#firmware.application);
       for (let offset = 0; offset < application.length; offset += SECTOR)
         plan.push({ address: APP_START + offset, data: application.slice(offset, offset + SECTOR) });
+      if (this.#programming?.plan.reset) {
+        // Reuse the full-radio backup format and restore workflow. Unknown
+        // formats/journals are captured as opaque bytes, never replayed here.
+        const capture = await captureBackup(this.#radio, this.progress); check();
+        assert(await sha256(capture.images.program.subarray(0, APP_START)) === this.#identity.bootSha256, 'Boot identity changed before recovery capture. No flash was written.');
+        assert(await sha256(capture.images.program.subarray(APP_START, DM32_CODEC.start)) === this.#programming.applicationSha256, 'Source firmware changed before recovery capture. No flash was written.');
+        const capturedData = filled(capture.images.data.length);
+        for (const { start, end } of PROGRAMMING_RESET_RANGES) capturedData.set(capture.images.data.subarray(start, end), start);
+        assert(await sha256(capturedData) === this.#programming.sourceSha256, 'Programming changed before recovery capture. No flash was written.');
+        this.progress({ phase: 'save', message: 'Saving and reopening the complete recovery backup' });
+        const saved = await saveAndVerify(capture, recoveryHandle); check();
+        assert(await sha256(await this.#readProgramming(check, true)) === this.#programming.sourceSha256, 'Programming changed while saving recovery. No flash was written.');
+        const combined = this.#programming.plan.changes.map(({ address, before, after: data }) => ({ memory: 'data', address, before, data }));
+        for (const sector of plan) {
+          const before = capture.images.program.slice(sector.address, sector.address + SECTOR);
+          if (!equal(before, sector.data)) combined.push({ ...sector, memory: 'program', before });
+        }
+        // Earn fresh proof even for an already blank, identical target.
+        if (!combined.length) combined.push({ memory: 'program', address: APP_START,
+          before: capture.images.program.slice(APP_START, APP_START + SECTOR), data: application.slice(0, SECTOR) });
+        return this.#writeProgram(combined, 'install', check, { migration: true, resetProgramming: true,
+          writtenRanges: [...writtenRanges, ...PROGRAMMING_RESET_RANGES.map(r => ({ memory: 'data', ...r }))],
+          firmware: this.#firmware.manifest, codec: codecInfo, sourceSha256: this.#programming.sourceSha256,
+          programming: { reset: true, targetSchema: this.#programming.plan.targetSchema, summary: this.#programming.plan.summary },
+          recovery: { filename: saved.filename, sha256: saved.sha256 } });
+      }
       if (this.#programming?.plan.changes.length) {
         const original = await this.#radio.read('program', APP_START, DM32_CODEC.end - APP_START,
           progress => this.progress({ ...progress, phase: 'preflight', message: 'Reading original firmware for migration recovery' })); check();

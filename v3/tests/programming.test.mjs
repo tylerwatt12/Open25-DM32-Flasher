@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLASSIC_R13_SCHEMA, NATIVE_SCHEMA, PROGRAMMING_RANGES, PROGRAMMING_WRITE_RANGES,
-  inspectProgramming as inspectRaw, planProgrammingMigration } from '../lib/programming.mjs';
+import { inspectProgramming as inspectRaw, planProgrammingMigration } from '../lib/programming.mjs';
+import { CLASSIC_R13_SCHEMA, NATIVE_SCHEMA, PROGRAMMING_RANGES, PROGRAMMING_WRITE_RANGES } from '../lib/programming-registry.mjs';
 import { concat, crc32, equal, filled, get16, get32, sha256, u16, u32 } from '../lib/bytes.mjs';
 import { C_SOURCE_RECORDS, C_NATIVE_EXPECTED } from './programming-c-vectors.mjs';
 

@@ -2,7 +2,7 @@
 import { APP_START, assert, sha256 } from './bytes.mjs';
 import { MAX_ARCHIVE, readJSON, unzip } from './zip.mjs';
 import { DM32_CODEC, usesDm32Codec } from './policy.mjs';
-import { NATIVE_SCHEMA } from './programming.mjs';
+import { NATIVE_SCHEMA } from './programming-registry.mjs';
 
 export async function readFirmware(bytes) {
   const files = unzip(bytes), application = files.get('application.bin');

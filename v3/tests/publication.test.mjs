@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {readFirmware} from '../lib/firmware.mjs';
 import {sha256} from '../lib/bytes.mjs';
-import {PROGRAMMING_SOURCES} from '../lib/programming-source.mjs';
+import { PROGRAMMING_SOURCES } from '../lib/programming-registry.mjs';
 import {OEM_CODECS} from '../lib/dm32-codec-profiles.mjs';
 import {OEM_CODECS as canonicalProfiles} from '../../lib/dm32-codec-profiles.mjs';
 test('v3 codec metadata remains derived from authoritative metadata',()=>{

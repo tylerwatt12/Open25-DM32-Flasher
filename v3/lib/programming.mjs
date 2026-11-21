@@ -3,18 +3,8 @@
 // and Classic r13's MIT RFKV extension. This module never accesses a radio.
 import { SECTOR, assert, concat, crc32, equal, filled, get16, get32, u16, u32 } from './bytes.mjs';
 
-export const CLASSIC_R13_SCHEMA = 'classic-r13-rfkv-explicit-tg-v1';
-export const NATIVE_SCHEMA = 'rfkv-p25-contact-v1';
-export const PROGRAMMING_WRITE_RANGES = Object.freeze([
-  Object.freeze({ start: 0x700000, end: 0x710000 }),
-  Object.freeze({ start: 0x79b000, end: 0x7ae000 }),
-  Object.freeze({ start: 0x7af000, end: 0x7cf000 }),
-]);
-export const PROGRAMMING_RANGES = Object.freeze([
-  PROGRAMMING_WRITE_RANGES[0], Object.freeze({ start: 0x719000, end: 0x71b000 }),
-  // RX-list records continue past the contacts' last writable sector.
-  Object.freeze({ start: 0x79b000, end: 0x7af000 }), PROGRAMMING_WRITE_RANGES[2],
-]);
+import { CLASSIC_R13_SCHEMA, NATIVE_SCHEMA, PROGRAMMING_WRITE_RANGES, PROGRAMMING_RANGES,
+  PROGRAMMING_RESET_RANGES, PROGRAMMING_TRANSITIONS } from './programming-registry.mjs';
 const ROOT = 0x70e000, JOURNAL = 0x719000, CONTACTS = 0x7a7620, LISTS = 0x7ad6a0;
 const MAGIC = 0x564b4652, CHANNELS = 1024, CONTACT_SIZE = 24, CHANNEL_SIZE = 56;
 const erased = bytes => bytes.every(b => b === 255);
@@ -224,7 +214,8 @@ export function planProgrammingMigration({ data, sourceIdentity, sourceSchema, t
   if (targetSchema !== NATIVE_SCHEMA) fail('programming_transition', 'The selected firmware programming schema has no registered migration.');
   const info = analyze(data, sourceIdentity);
   if (sourceSchema !== info.schema) fail('programming_source_changed', 'The programming source no longer matches the inspected schema.');
-  if (![CLASSIC_R13_SCHEMA, NATIVE_SCHEMA, 'blank'].includes(sourceSchema)) fail('programming_transition', 'The source programming schema has no registered migration.');
+  if (!PROGRAMMING_TRANSITIONS.some(t => t.from === sourceSchema && t.to === targetSchema && t.action !== 'reset'))
+    fail('programming_transition', 'The source programming schema has no registered migration.');
   const changes = new Map(), targets = new Map(), free = [];
   const write = (address, bytes, role) => {
     for (let at = 0; at < bytes.length;) {
@@ -270,4 +261,21 @@ export function planProgrammingMigration({ data, sourceIdentity, sourceSchema, t
   const plan = [...changes.values()].filter(change => !equal(change.before, change.after)).sort((a, b) => order[a.role] - order[b.role] || a.address - b.address);
   return { sourceSchema, targetSchema, changed: plan.length > 0, changes: plan,
     summary: { channelsConverted: info.explicit.length, contactsCreated: created, contactsReused: reused, rfkvPages: info.pages.length, sectorsChanged: plan.length } };
+}
+
+// An explicit destructive choice, not identification or interpretation of the
+// previous format. Recovery captures all original bytes before this can run.
+export function planProgrammingReset({ data, targetSchema }) {
+  snapshot(data);
+  if (!PROGRAMMING_TRANSITIONS.some(t => t.to === targetSchema && t.action === 'reset'))
+    fail('programming_transition', 'This firmware has no reviewed fresh-install layout.');
+  const changes = [];
+  for (const { start, end } of PROGRAMMING_RESET_RANGES) {
+    for (let address = start; address < end; address += SECTOR) {
+      const before = data.slice(address, address + SECTOR);
+      if (!erased(before)) changes.push({ address, before, after: filled(SECTOR), role: 'reset' });
+    }
+  }
+  return { reset: true, sourceSchema: 'uninterpreted', targetSchema, changed: changes.length > 0, changes,
+    summary: { sectorsChanged: changes.length, bytesReset: PROGRAMMING_RESET_RANGES.reduce((n, r) => n + r.end - r.start, 0) } };
 }

@@ -3,7 +3,8 @@
 Source for the current [Flasher v3](https://kd8zmm.com/open25-dm32/v3/firmware.html),
 supporting Open25-DM32 Classic and Next packages on supported HR_C7000 hardware.
 The Classic catalog offers r14 with Flasher
-`2026-11-20-flasher-v3-r14-1`. `LIVE-SNAPSHOT.json` records the reviewed runtime,
+`2026-11-21-flasher-v3-install-1` (local candidate, not deployed).
+`LIVE-SNAPSHOT.json` records the reviewed runtime,
 catalog and shared-asset hashes. This release includes the external r13-to-r14
 programming conversion; the radio does not run a legacy-format migrator.
 
@@ -28,10 +29,10 @@ versioned converter; packages cannot supply migration scripts. The initial
 registered source is the exact published Classic r13 application. The flasher
 checks its full application hash and erased padding, then validates programming
 and any pending journal before offering the update. Unknown modified firmware
-with nonblank programming is refused; similar records or version names are not
+with nonblank programming cannot be preserved; similar records or version names are not
 proof of compatibility. An already installed exact target image is also admitted.
 Future native-to-native upgrades must add reviewed prior application identities to
-`PROGRAMMING_SOURCES`; publishing a new target alone does not admit every older native image.
+`PROGRAMMING_SOURCES` in `v3/lib/programming-registry.mjs`; publishing a new target alone does not admit every older native image.
 
 The r13 conversion preserves P25 talkgroups by reusing suitable group contacts or
 creating unused contacts, and converts the channel links. Other IDs, NACs, channel
@@ -220,14 +221,21 @@ the narrower documented service/amateur ranges. Use the matched Classic CPS for
 r14. A native r14 CPS backup and an older r13 explicit-talkgroup backup are not
 interchangeable; do not write an old backup over migrated programming.
 
-Direct admitted paths are the exact published r13 application, the exact selected
+Programming-preserving paths are the exact published r13 application, the exact selected
 r14 application already installed, and genuinely erased programming. The known
 r13 source is 315648 bytes with SHA-256
 `fc2ccc27576e5d002bc51ecf547bc81960fc329b51f511dcf547f4ed9dd53347`.
 The source application and FF padding are checked together. Nonblank programming
 from an unknown OEM, older Classic, other native or privately modified image is
-refused before writes. The r14 listing is not a universal first-install or
-any-version upgrade claim. Earlier releases remain at their original URLs; the
+refused before writes. If preservation is unavailable, choose **Start new
+programming** to review a fresh installation. This replaces the programming used
+by Open25, radio preferences and its journal; it does not import the old codeplug.
+A complete recovery backup must be saved and reopened before any write. The
+bootloader, calibration and unrelated storage are preserved, and the existing
+voice codec is validated/reused or prepared through the normal codec path.
+The same fresh-install choice is available from First install and Update, so a
+factory or other unsupported application need not be reflashed through r13.
+Earlier releases remain at their original URLs; the
 [published r13 ZIP](https://kd8zmm.com/open25-dm32/releases/classic/standard/Open25-DM32-Classic-0.1.0-rc1-r13-p25-tx-cleanup-application.zip)
 is the available intermediate firmware for an admitted r13-to-r14 update. Check
 compatibility before using an older firmware as an intermediate; this release
@@ -252,3 +260,34 @@ physical power-cut test or proof that every user's r13 codeplug will fit. The
 synthetic programming never booted. Recovery identity uses non-unique
 fingerprints plus explicit same-physical-radio confirmation. Long-term endurance
 and physical microphone loudness parity are not established by these checks.
+
+## Reusable programming registry and release qualification
+
+`v3/lib/programming-registry.mjs` is the flasher's authoritative registry of
+reviewed source application hashes/lengths, schemas, supported transitions,
+format quirks and bounded migration/reset scopes. It replaces scattered version
+checks; display labels never establish compatibility. `programming-source.mjs`
+identifies complete source images, and `programming.mjs` implements the registered
+transitions. Installer and Monitor retain review, backup, preimage checking and
+verified-write ownership. This data module is necessary to share one policy
+between those existing consumers; it adds no second migration executor. Firmware
+owns persisted format meanings and defaults. Reset only erases reviewed scopes
+and lets the firmware initialize them; it never recreates firmware defaults.
+
+For each new release, review schema/layout changes and register each affected
+source/target pair and its required quirks. Back source recognition with reviewed
+content hashes and erased padding. Extend the existing planners for actual
+format changes; do not ship executable migration scripts in firmware ZIPs or
+duplicate the registry in the UI/CPS. Update scope/format fixtures from reviewed
+firmware source whenever that owner changes. Reuse full backup/restore for
+opaque fresh-install recovery; scoped migration recovery stays compatible.
+
+Release qualification must exercise fresh installation on supported factory
+codec profiles, supported upstream/previous production sources, exact-target
+reinstall and unsupported/damaged inputs separately. Include cancelled or
+failed recovery saves/reopens, changed preimages, interruption in data/codec/
+application writes, and same-radio restoration. Confirm bootloader/calibration/
+unrelated storage preservation, native default initialization and subsequent
+settings/codeplug persistence. Record software and physical qualification
+separately. An upgrade passing does not qualify first installation, and a schema
+declaration alone never qualifies another firmware image as a migration source.

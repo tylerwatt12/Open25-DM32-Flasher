@@ -16,7 +16,7 @@ import { MAX_ARCHIVE, jsonBytes, zip } from '../lib/zip.mjs';
 import { verifyArchive } from '../lib/archive.mjs';
 import { readRestoreArchive, verifyMigrationArchive } from '../lib/migration-archive.mjs';
 import { legacyProgrammingFixture } from './programming-fixture.mjs';
-import { NATIVE_SCHEMA } from '../lib/programming.mjs';
+import { NATIVE_SCHEMA } from '../lib/programming-registry.mjs';
 import { readFirmware, validateCatalog, downloadPackage, packageURL } from '../lib/firmware.mjs';
 import { SimulatedRadio } from './simulator.mjs';
 import { MemoryFile } from './helpers.mjs';
@@ -270,7 +270,7 @@ test('only the power-on timeout adds bounded connection context to the existing 
       serialNumber: 'private-cable-id', rawBytes: 'private radio data' } });
   await ui.mode('info'); await ui.click('connect');
   const event = ui.calls.diagnostics.find(event => event.workflow === 'connect' && event.event === 'operation_failed');
-  assert.equal(event.appVersion, '2026-11-20-flasher-v3-r14-1');
+  assert.equal(event.appVersion, '2026-11-21-flasher-v3-install-1');
   assert.equal(event.error.code, 'rom_no_handshake');
   assert.match(event.error.message, /USB 067b:2303 RX=9999999 TX=9999999 W=9999999:9999999 E=9999999:BufferOverrunError maxW=9999999ms/);
   assert.match(event.error.message, /Restart radio and retry\.$/);
@@ -406,7 +406,7 @@ test('hosted direct-write outcomes identify checksum verification without claimi
   const event = ui.calls.diagnostics.find(event => event.workflow === 'update' && event.event === 'operation_succeeded');
   assert(event); assert.equal(event.verificationMethod, 'sector-crc32');
   assert.equal(event.readbackVerified, false); assert.equal(event.verificationSkipped, false);
-  assert.equal(event.appVersion, '2026-11-20-flasher-v3-r14-1');
+  assert.equal(event.appVersion, '2026-11-21-flasher-v3-install-1');
 });
 
 test('write failure diagnostics preserve received support ID and sanitize private file details', async t => {
@@ -418,7 +418,7 @@ test('write failure diagnostics preserve received support ID and sanitize privat
   assert.doesNotMatch(event.error.message, /owner-radio|private\.example|0123456789abcdef/);
   await ui.elementClick('copy-support-id');
   assert(ui.calls.copied[0].includes(event.operationId));
-  assert(ui.calls.copied[0].includes('flasher-v3-r14-1'));
+  assert(ui.calls.copied[0].includes('flasher-v3-install-1'));
 });
 
 test('restart failure preserves completed checksum result and reports manual power cycle', async t => {
@@ -667,10 +667,11 @@ async function migrationWizard(t, options = {}) {
   const program = new Uint8Array(DM32_CODEC.end).fill(255); program.fill(0x51, 0, APP_START);
   program.set(source.application, APP_START); program.set(syntheticCodec(), DM32_CODEC.start);
   const data = legacyProgrammingFixture();
+  if (options.foreignProgramming) { program[APP_START] ^= 1; data[0x719000] = 0; }
   const ui = await wizard(t, { ...options, programmingSnapshot: { program, data } });
   const files = new Map([['application.bin', application], ['firmware.json', jsonBytes({ format: 'open25-dm32-firmware', version: 2,
     target: 'dm32-048', release: 'schema-ui-test', applicationSha256: await sha256(application), programming: { schema: NATIVE_SCHEMA } })]]);
-  await ui.mode('update'); await ui.upload(zip(files)); await ui.click('connect'); return ui;
+  await ui.mode(options.mode || 'update'); await ui.upload(zip(files)); await ui.click('connect'); return ui;
 }
 test('migration review shows the actual conversion and Save As stays in the install click before writes', async t => {
   const ui = await migrationWizard(t);
@@ -680,6 +681,34 @@ test('migration review shows the actual conversion and Save As stays in the inst
   assert.equal(ui.calls.readsBeforeSave, before); assert.equal(ui.calls.saves, 1); assert.equal(ui.calls.writes, 1);
   assert.equal(ui.calls.confirms.length, 0); assert.match(ui.html(), /Flash complete/);
   assert.equal((await verifyMigrationArchive(ui.file.bytes)).manifest.summary.channelsConverted, 1);
+});
+
+test('unknown journal/source offers fresh installation without enabling an implicit reset, and saves in the final click', async t => {
+  const ui = await migrationWizard(t, { foreignProgramming: true });
+  assert.match(ui.html(), /Choose how to install/); assert.match(ui.html(), /unrecognized format/);
+  assert(!ui.html().includes('data-action="flash"')); assert.equal(ui.calls.writes, 0);
+  await ui.click('start-fresh');
+  assert.match(ui.html(), /Start new programming/); assert.match(ui.html(), /Existing programming will not be imported/);
+  assert.match(ui.html(), /complete recovery backup is required/); assert.match(ui.html(), /Save recovery and install/);
+  assert.equal(ui.calls.saves, 0); assert.equal(ui.calls.writes, 0);
+  const before = ui.calls.reads.length; await ui.click('flash');
+  assert.equal(ui.calls.readsBeforeSave, before); assert.equal(ui.calls.saves, 1); assert.equal(ui.calls.writes, 1);
+  assert.equal((await verifyArchive(ui.file.bytes)).manifest.format, 'open25-dm32-backup');
+  assert.match(ui.html(), /Flash complete/);
+});
+test('fresh-install recovery cancellation leaves programming untouched and preserves the reviewed choice', async t => {
+  const ui = await migrationWizard(t, { foreignProgramming: true, saveError: new DOMException('Cancelled', 'AbortError') });
+  await ui.click('start-fresh'); await ui.click('flash');
+  assert.equal(ui.calls.writes, 0); assert.equal(ui.calls.saves, 1); assert.match(ui.html(), /Save recovery and install/);
+  await ui.click('keep-programming'); assert.match(ui.html(), /Choose how to install/);
+});
+test('First install uses the same explicit fresh choice and reports sector proof without sending backup contents', async t => {
+  const ui = await migrationWizard(t, { foreignProgramming: true, mode: 'first', hosted: true, physical: true });
+  await ui.click('start-fresh'); await ui.click('flash');
+  const event = ui.calls.diagnostics.find(e => e.workflow === 'first_install' && e.event === 'operation_succeeded');
+  assert(event); assert.equal(event.verificationMethod, 'sector-readback'); assert.equal(event.sectorReadbackVerified, true);
+  assert(!JSON.stringify(ui.calls.diagnostics).includes('P25 A')); assert(!JSON.stringify(ui.calls.diagnostics).includes('data.bin'));
+  assert.equal(ui.calls.saves, 1); assert.equal(ui.calls.writes, 1);
 });
 test('cancelling migration recovery Save As leaves firmware and programming untouched', async t => {
   const ui = await migrationWizard(t, { saveError: new DOMException('Cancelled', 'AbortError') });

@@ -11,8 +11,11 @@ import { zip } from '../lib/zip.mjs';
 import { APP_START, SECTOR, concat, crc32, equal, filled, get16, get32, sha256, sum8, u16, u32 } from '../lib/bytes.mjs';
 import { MemoryJournal, MemoryFile } from './helpers.mjs';
 import { legacyProgrammingFixture } from './programming-fixture.mjs';
-import { NATIVE_SCHEMA, CLASSIC_R13_SCHEMA, planProgrammingMigration } from '../lib/programming.mjs';
+import { planProgrammingMigration } from '../lib/programming.mjs';
+import { NATIVE_SCHEMA, CLASSIC_R13_SCHEMA } from '../lib/programming-registry.mjs';
 import { verifyMigrationArchive } from '../lib/migration-archive.mjs';
+import { verifyArchive } from '../lib/archive.mjs';
+import { PROGRAMMING_RESET_RANGES } from '../lib/programming-registry.mjs';
 import { syntheticCodec } from './codec-fixture.mjs';
 
 const image = new Uint8Array(await readFile(new URL('../../assets/monitor.bin', import.meta.url)));
@@ -465,6 +468,39 @@ test('migration cannot write calibration, bootloader, firmware journal, or unkno
       before: wire.images[memory].slice(address, address + SECTOR), data: filled(SECTOR, 8) }]), /outside the bundled programming layout/);
   }
   assert.equal(writeFrames(wire).length, 0);
+});
+test('explicit fresh installation can only erase reset scopes and still protects calibration/boot/unrelated storage', async t => {
+  const { wire, monitor } = await setup(t);
+  const make = (memory, address, value = 255) => ({ memory, address,
+    before: wire.images[memory].slice(address, address + SECTOR), data: filled(SECTOR, value) });
+  for (const sector of [make('program', 0), make('data', 0x710000), make('data', 0x71b000), make('data', 0xf00000),
+    make('data', 0x711000, 8), make('data', 0x719000, 8)])
+    await assert.rejects(monitor.writeMigration([sector], undefined, { resetProgramming: true }), /outside the bundled programming layout/);
+  assert.equal(writeFrames(wire).length, 0);
+  await monitor.writeMigration([make('data', 0x711000), make('data', 0x719000), make('data', 0x7ae000)], undefined, { resetProgramming: true });
+  assert.equal(writeFrames(wire).length, 3);
+});
+test('real Installer/Monitor fresh install saves full recovery before erasing foreign storage for the published r14', async t => {
+  const { clock, wire, monitor } = await setup(t);
+  wire.images.program.set(syntheticCodec(), DM32_CODEC.start);
+  const original = { program: wire.images.program.slice(), data: wire.images.data.slice() };
+  const engine = new Installer({ journal: new MemoryJournal() }); await engine.attach(monitor);
+  await engine.selectFirmware(currentClassicZip, { programming: 'review' }); assert(engine.state.programming.blocked);
+  await assert.rejects(engine.install({ firstInstall: false }), /Start new programming/);
+  await engine.selectFirmware(currentClassicZip, { programming: 'reset' });
+  const file = new MemoryFile(), save = file.createWritable.bind(file);
+  file.createWritable = async () => { assert.equal(writeFrames(wire).length, 0); return save(); };
+  const receipt = await clock.run(engine.install({ firstInstall: false, recoveryHandle: file }));
+  const saved = await verifyArchive(file.bytes);
+  assert(equal(saved.images.program, original.program)); assert(equal(saved.images.data, original.data));
+  assert(receipt.programming.reset); assert(receipt.sectorReadbackVerified); assert(receipt.resetSent);
+  assert(equal(wire.images.program.subarray(0, APP_START), original.program.subarray(0, APP_START)));
+  assert(equal(wire.images.program.subarray(DM32_CODEC.start), original.program.subarray(DM32_CODEC.start)));
+  for (let address = 0; address < original.data.length; address += SECTOR) {
+    const reset = PROGRAMMING_RESET_RANGES.some(r => address >= r.start && address < r.end);
+    assert(equal(wire.images.data.subarray(address, address + SECTOR), reset ? filled(SECTOR) : original.data.subarray(address, address + SECTOR)));
+  }
+  assert.equal(get32(writeFrames(wire).at(-1), 12), APP_START);
 });
 test('lost migration acknowledgement never retries a sector or earns restart proof', async t => {
   const { wire, monitor } = await setup(t);

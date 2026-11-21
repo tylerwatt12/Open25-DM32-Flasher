@@ -19,3 +19,13 @@ backup/restore and factory recovery remain separate generic flasher operations.
 Local preparation and tests never authorize opening a radio. Pushes, releases
 and site deployment require an explicit user request; existing session
 authorization takes precedence over the default local publication block.
+
+Every firmware release must qualify both fresh installation and supported
+upgrades, exact-version reinstall, recovery after interruption, and cancelled
+or failed recovery-file saves. A passing upgrade test does not qualify first
+installation. Unknown programming must remain blocked from preservation;
+starting new requires an explicit reviewed reset and a verified recovery file.
+Keep source identities, programming quirks, transitions and memory scopes in
+v3/lib/programming-registry.mjs; extend existing planners and Installer APIs.
+Firmware owns defaults and schema meanings. Follow README.md's programming
+registry and release-qualification guidelines before changing release payloads.

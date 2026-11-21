@@ -2,7 +2,7 @@
 // Monitor protocol and ROM entry adapted from MIT RadioFoundry; see THIRD_PARTY.md.
 import { APP_START, PAGE, SECTOR, assert, concat, crc32, equal, filled, get16, get32, hex, range, sha256, sleep, sum8, u16, u32 } from './bytes.mjs';
 import { MONITOR_SHA256, DM32_CODEC } from './policy.mjs';
-import { PROGRAMMING_WRITE_RANGES } from './programming.mjs';
+import { PROGRAMMING_WRITE_RANGES, PROGRAMMING_RESET_RANGES } from './programming-registry.mjs';
 
 export const memorySelector = memory => {
   assert(memory === 'program' || memory === 'data', 'Unknown flash chip.');
@@ -336,8 +336,9 @@ export class Monitor {
   // Only the bundled programming registry may supply data sectors. Each old
   // sector is checked before any write, then checked again immediately before
   // erase; each new sector is downloaded and compared after the helper CRC.
-  async writeMigration(plan, progress = () => {}) {
+  async writeMigration(plan, progress = () => {}, { resetProgramming = false } = {}) {
     assert(this.#configured && !this.#failed && !this.#writing, 'Monitor session is not ready.');
+    assert(typeof resetProgramming === 'boolean', 'Programming reset must be explicit.');
     this.#writeCompleted = this.#readbackSkipped = this.#sectorCrcVerified = this.#sectorReadbackVerified = false;
     this.#verified.clear(); this.#target = undefined; this.#full = {};
     assert(Array.isArray(plan) && plan.length > 0, 'A nonempty migration sector plan is required.');
@@ -346,7 +347,9 @@ export class Monitor {
       assert(Number.isSafeInteger(address) && address % SECTOR === 0 && before instanceof Uint8Array &&
         data instanceof Uint8Array && before.length === SECTOR && data.length === SECTOR, 'Invalid migration sector.');
       const permitted = memory === 'program' ? address >= APP_START && address + SECTOR <= DM32_CODEC.end :
-        memory === 'data' && PROGRAMMING_WRITE_RANGES.some(({ start, end }) => address >= start && address + SECTOR <= end);
+        memory === 'data' && (resetProgramming ? PROGRAMMING_RESET_RANGES : PROGRAMMING_WRITE_RANGES)
+          .some(({ start, end }) => address >= start && address + SECTOR <= end) &&
+          (!resetProgramming || data.every(byte => byte === 255));
       assert(permitted, 'Migration sector is outside the bundled programming layout.');
       range(address, SECTOR, this.#chips[memory]?.size || 0);
       const key = `${memory}:${address}`; assert(!seen.has(key), 'Duplicate migration sector.'); seen.add(key);

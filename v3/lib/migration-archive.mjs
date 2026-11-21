@@ -3,7 +3,7 @@
 import { APP_START, SECTOR, assert, concat, sha256 } from './bytes.mjs';
 import { DM32_CODEC, MONITOR_SHA256 } from './policy.mjs';
 import { validateChips } from './archive.mjs';
-import { CLASSIC_R13_SCHEMA, NATIVE_SCHEMA, PROGRAMMING_WRITE_RANGES } from './programming.mjs';
+import { CLASSIC_R13_SCHEMA, NATIVE_SCHEMA, PROGRAMMING_WRITE_RANGES } from './programming-registry.mjs';
 import { jsonBytes, readJSON, unzip, zip } from './zip.mjs';
 
 export const isProgrammingSector = address => Number.isSafeInteger(address) && address % SECTOR === 0 &&

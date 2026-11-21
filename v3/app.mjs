@@ -27,7 +27,7 @@ const randomId = () => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 const pageId = randomId();
-const APP_VERSION = '2026-11-20-flasher-v3-r14-1';
+const APP_VERSION = '2026-11-21-flasher-v3-install-1';
 // Bump this key if the regulatory notice changes and needs fresh acceptance.
 const usageAcceptanceKey = 'open25-dm32-v3-regulatory-v1';
 let diagnosticHardware, diagnosticAttempt;
@@ -355,7 +355,7 @@ function render() {
   else if (mode === 'factory' && !factorySelection) html = `<h2>Choose Baofeng firmware</h2><p class="description">Restore original Baofeng firmware for this radio. Download a zip, and provide a .bin firmware file below</p><div class="actions"><a class="button secondary" href="${baofengFirmwareURL}" target="_blank" rel="noopener noreferrer">Download Baofeng firmware <span aria-hidden="true">↗</span></a>${button('factory-file', 'Choose Baofeng file…')}</div>`;
   else if (workflow() === 'restore' && !restoreArchive) html = `<h2>Choose a backup</h2><p class="description">Choose a full backup or migration recovery ZIP made from this radio. A full backup also restores factory calibration; a migration recovery ZIP restores the original firmware and only the programming changed by that update.</p><div class="actions">${button('restore-file', 'Choose backup ZIP…')}</div>`;
   else if (!state.connected) html = connectScreen();
-  else if (isFirmware()) html = `<h2>${mode === 'first' ? 'Ready to install' : 'Ready to update'}</h2><p class="description">Install the selected firmware. A full backup is optional.</p>${state.programming ? programmingReview() : firmwareSelection?.manifest.target === 'dm32-operator' ? '<p class="change-note">Next may replace stored radio programming when it starts.</p>' : firmwareSource === 'classic' ? '<p class="change-note">This release uses the new Classic CPS. Retired Classic formats are not imported; existing RFKV programming is preserved.</p>' : ''}<div class="actions">${button('flash', mode === 'first' ? 'Install firmware' : 'Update firmware')}</div>`;
+  else if (isFirmware()) html = `<h2>${state.programming?.blocked ? 'Choose how to install' : mode === 'first' ? 'Ready to install' : 'Ready to update'}</h2><p class="description">${state.programming?.blocked ? 'Review the programming options before installing.' : state.programming?.reset ? 'Install with new programming after saving a complete recovery backup.' : 'Install the selected firmware. A full backup is optional.'}</p>${state.programming ? programmingReview() : firmwareSelection?.manifest.target === 'dm32-operator' ? '<p class="change-note">Next may replace stored radio programming when it starts.</p>' : firmwareSource === 'classic' ? '<p class="change-note">This release uses the new Classic CPS. Retired Classic formats are not imported; existing RFKV programming is preserved.</p>' : ''}<div class="actions">${state.programming?.blocked ? '' : button('flash', state.programming?.reset ? 'Save recovery and install' : mode === 'first' ? 'Install firmware' : 'Update firmware')}</div>`;
   else if (workflow() === 'backup') html = `<h2>${state.backup ? 'Backup saved and checked' : 'Back up your radio'}</h2><p class="description">${state.backup ? 'Keep this file private; it may contain programming and keys.' : 'Save a complete copy of this radio. This may take several minutes.'}</p><div class="actions">${state.backup ? button('finish', 'Back to tools') : button('backup', 'Save backup…')}</div>`;
   else if (workflow() === 'restore') html = `<h2>Ready to restore</h2><p class="description">${restoreArchive.manifest.format === 'open25-dm32-migration-recovery' ? 'This restores the original firmware and the programming sectors changed by the update. Bootloader and calibration are preserved. The fingerprints are not a unique serial number; confirm this is the same physical radio.' : 'This replaces firmware, settings, the bootloader and factory calibration with the backup.'}</p><label class="check"><input id="same-radio" type="checkbox" ${sameRadio ? 'checked' : ''}><span>This backup belongs to this physical radio.</span></label><div class="actions">${button('restore-write', 'Restore backup', !sameRadio)}${link('restore-file', 'Choose another backup…')}</div>`;
   else if (mode === 'factory') html = `<h2>Ready to revert to Baofeng</h2><p class="description">Reinstall Baofeng firmware. This cannot recover erased settings or calibration.</p><p class="change-note">Use an original file for this radio. The file format was checked; compatibility and completeness are not verified.</p><div class="actions">${button('revert', 'Revert to Baofeng')}${link('factory-file', 'Choose another file…')}</div>`;
@@ -457,7 +457,7 @@ async function connect(port) {
     diagnosticHardware = { program: identity.chips.program, data: identity.chips.data, bootPrefixSha256: identity.bootPrefixSha256, qualified: engine.state.modelRecognized };
     rememberDiagnostics();
   }
-  if (isFirmware() && firmwareSelection) await engine.selectFirmware(firmwareSelection.bytes);
+  if (isFirmware() && firmwareSelection) await engine.selectFirmware(firmwareSelection.bytes, { programming: 'review' });
   log('Connected. Choose the operation button to continue.');
 }
 function selectFile(accept, callback) {
@@ -471,7 +471,7 @@ async function fileBytes(file) {
 async function selectFirmware(bytes, filename) {
   const { manifest } = await readFirmware(bytes), digest = await sha256(bytes);
   if (mode === 'package' && manifest.programming) throw new Error('This update must check radio programming. Choose Update firmware and connect the radio to install it.');
-  if (engine.state.connected) await engine.selectFirmware(bytes);
+  if (engine.state.connected) await engine.selectFirmware(bytes, { programming: 'review' });
   firmwareSelection = { bytes, filename, manifest, sha256: digest, source: firmwareSource };
   if (mode === 'package') { localUpdate = stockSelection = undefined; }
   choosingPackage = false; receipt = undefined; log('Firmware ZIP checked.');
@@ -479,6 +479,8 @@ async function selectFirmware(bytes, filename) {
 function programmingReview() {
   const programming = engine.state.programming;
   if (!programming) return '';
+  if (programming.blocked) return `<section class="change-note"><h3>Existing programming</h3><p>Existing programming cannot be preserved: ${escape(programming.reason)}</p><p>You can start with Open25’s default channels and preferences instead. Review that choice before installing.</p><div class="actions">${button('start-fresh', 'Start new programming…')}</div></section>`;
+  if (programming.reset) return `<section class="change-note"><h3>Start new programming</h3><p>This replaces the programming used by Open25: channels, contacts, zones, boot text, radio preferences and storage journal. Existing programming will not be imported. The radio will start with Open25’s defaults.</p><p>A complete recovery backup is required. Choose a new ZIP filename when you install; the flasher saves and reopens the backup before writing. Keep it to restore this same physical radio through Backup / Restore if installation is interrupted.</p><p>The bootloader and factory calibration are preserved. The existing voice codec is reused.</p>${link('keep-programming', 'Check whether existing programming can be preserved')}</section>`;
   const summary = programming.summary || {};
   const count = (value, noun) => `${escape(value || 0)} ${noun}${value === 1 ? '' : 's'}`;
   if (!programming.changed) return '<p class="change-note">Your programming already uses a compatible format. It will be preserved.</p>';
@@ -565,14 +567,18 @@ $('work-card').addEventListener('click', async event => {
   if (action === 'flash') {
     try {
       let recoveryHandle;
-      if (engine.state.programming?.changed) {
+      if (engine.state.programming?.changed || engine.state.programming?.reset) {
         if (!window.showSaveFilePicker) throw new Error('This update needs a saved recovery ZIP. Use Chrome or Edge with file saving available.');
         // Ask inside the original click gesture, before asynchronous radio work.
-        recoveryHandle = await window.showSaveFilePicker({ suggestedName: `Radio-migration-recovery-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`,
-          types: [{ description: 'DM32 migration recovery', accept: { 'application/zip': ['.zip'] } }] });
+        recoveryHandle = await window.showSaveFilePicker({ suggestedName: `Radio-${engine.state.programming.reset ? 'full' : 'migration'}-recovery-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`,
+          types: [{ description: 'DM32 recovery backup', accept: { 'application/zip': ['.zip'] } }] });
       }
       await run(async () => finishWrite(await engine.install({ firstInstall: mode === 'first', recoveryHandle })), { workflow: workflow() });
     } catch (error) { if (error?.name !== 'AbortError') report(error, outsideDiagnosticError('install', error)); }
+    return;
+  }
+  if (action === 'start-fresh' || action === 'keep-programming') {
+    await run(() => engine.selectFirmware(firmwareSelection.bytes, { programming: action === 'start-fresh' ? 'reset' : 'review' }), { workflow: 'package' });
     return;
   }
   if (action === 'restore-write') { await run(async () => finishWrite(await engine.restore(restoreBytes, sameRadio, restoreArchive.filename)), { workflow: 'restore' }); return; }
