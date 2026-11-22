@@ -1,5 +1,5 @@
 {
-  "captured_utc": "2026-11-21T03:04:18.641112+00:00",
+  "captured_utc": "2026-11-22T00:35:55.836426+00:00",
   "url": "https://kd8zmm.com/open25-dm32/v3/firmware.html",
   "version": "2026-11-21-flasher-v3-install-1",
   "files_sha256": {
@@ -43,7 +43,7 @@
     "v3/lib/zip.mjs": "7e261e3b22d427ad746dffb9a76ef5d33b2d978c0fd27ddf2a7712628dbba29d",
     "v3/styles.css": "ff19e30cb41b662530b81b03965c4bffc56b7148eb3ec31ba2ab173cddb0e4d4"
   },
-  "status": "local-candidate-not-deployed",
+  "status": "reviewed-release",
   "base_live_version": "2026-11-20-flasher-v3-r14-1",
   "base_source_commit": "9c812e0db112e495a3a2a814806af34b253efb4e",
   "prepared_utc": "2026-11-21T23:33:36.602657+00:00"

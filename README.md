@@ -3,7 +3,7 @@
 Source for the current [Flasher v3](https://kd8zmm.com/open25-dm32/v3/firmware.html),
 supporting Open25-DM32 Classic and Next packages on supported HR_C7000 hardware.
 The Classic catalog offers r14 with Flasher
-`2026-11-21-flasher-v3-install-1` (local candidate, not deployed).
+`2026-11-21-flasher-v3-install-1`.
 `LIVE-SNAPSHOT.json` records the reviewed runtime,
 catalog and shared-asset hashes. This release includes the external r13-to-r14
 programming conversion; the radio does not run a legacy-format migrator.
